@@ -1,0 +1,468 @@
+```html
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ruleta de Amigo Invisible</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+          },
+          colors: {
+            cream: '#FDFBF7',
+            ink: '#2D2A32',
+            pastelPink: '#FADADD',
+            pastelMint: '#D4F0E7',
+            pastelLilac: '#E5D9F2',
+            pastelPeach: '#FFE5D4',
+            pastelYellow: '#FFF3C4',
+            pastelBlue: '#D6EAF8',
+          },
+          boxShadow: {
+            soft: '0 10px 30px -10px rgba(45, 42, 50, 0.08)',
+            card: '0 4px 20px -4px rgba(45, 42, 50, 0.06)',
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    body {
+      background-color: #FDFBF7;
+      color: #2D2A32;
+      font-family: 'Inter', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* Contenedor responsivo de la ruleta */
+    .wheel-wrapper {
+      position: relative;
+      width: 100%;
+      max-width: 380px;
+      aspect-ratio: 1 / 1;
+      margin: 0 auto;
+    }
+
+    #wheelCanvas, #remoteWheelCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      border-radius: 9999px;
+      box-shadow: 0 14px 35px -10px rgba(45, 42, 50, 0.16);
+    }
+
+    /* Puntero superior */
+    .wheel-pointer {
+      position: absolute;
+      top: -12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      filter: drop-shadow(0 4px 6px rgba(45, 42, 50, 0.2));
+    }
+
+    /* Botón central de la ruleta */
+    .wheel-center-btn {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 15;
+      width: 68px;
+      height: 68px;
+      border-radius: 9999px;
+      background: #FDFBF7;
+      border: 4px solid #2D2A32;
+      box-shadow: 0 6px 16px rgba(45, 42, 50, 0.18);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 0.78rem;
+      color: #2D2A32;
+      cursor: pointer;
+      transition: transform 0.15s ease, background-color 0.2s ease;
+      user-select: none;
+    }
+
+    .wheel-center-btn:hover:not(:disabled) {
+      transform: translate(-50%, -50%) scale(1.06);
+      background: #FFF3C4;
+    }
+
+    .wheel-center-btn:active:not(:disabled) {
+      transform: translate(-50%, -50%) scale(0.95);
+    }
+
+    .wheel-center-btn:disabled {
+      opacity: 0.75;
+      cursor: not-allowed;
+    }
+
+    /* Animaciones suaves */
+    @keyframes popIn {
+      0% { opacity: 0; transform: scale(0.92) translateY(8px); }
+      100% { opacity: 1; transform: scale(1) translateY(0); }
+    }
+
+    .animate-pop {
+      animation: popIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    /* Confeti canvas */
+    #confettiCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 60;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col items-center px-4 py-6 sm:py-8">
+
+  <!-- Canvas de confeti -->
+  <canvas id="confettiCanvas" class="hidden"></canvas>
+
+  <!-- Toast de notificaciones -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-[#2D2A32] text-[#FDFBF7] px-5 py-3 rounded-2xl text-sm font-medium shadow-lg opacity-0 pointer-events-none transition-opacity duration-300 text-center max-w-[90vw]">
+    Mensaje
+  </div>
+
+  <!-- Contenedor Principal -->
+  <div class="w-full max-w-2xl flex flex-col gap-5">
+
+    <!-- Encabezado -->
+    <header class="flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl bg-[#FADADD] flex items-center justify-center text-2xl shadow-sm">
+          🎁
+        </div>
+        <div>
+          <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-[#2D2A32] leading-tight">
+            Amigo Invisible
+          </h1>
+          <p class="text-xs sm:text-sm text-[#2D2A32]/65 font-medium">
+            Ruleta secreta sin repetidos
+          </p>
+        </div>
+      </div>
+
+      <!-- Controles superiores: Sonido y Reiniciar -->
+      <div class="flex items-center gap-2" id="topControls">
+        <button id="muteBtn" type="button" title="Silenciar o activar sonido"
+          class="p-2.5 rounded-2xl bg-white border border-[#2D2A32]/10 shadow-sm hover:bg-[#E5D9F2]/40 transition flex items-center justify-center text-[#2D2A32]">
+          <span id="muteIcon" class="text-lg leading-none">🔊</span>
+        </button>
+        <button id="resetBtn" type="button"
+          class="px-3.5 py-2.5 rounded-2xl bg-white border border-[#2D2A32]/10 shadow-sm hover:bg-[#FADADD]/60 transition text-xs sm:text-sm font-semibold text-[#2D2A32]">
+          Reiniciar
+        </button>
+      </div>
+    </header>
+
+    <!-- ========================================================= -->
+    <!-- VISTA DEDICADA: MODO SECRETO POR LINK (WHATSAPP)          -->
+    <!-- ========================================================= -->
+    <main id="remoteSecretView" class="hidden flex-col gap-5 animate-pop">
+      <section class="bg-white rounded-3xl p-5 sm:p-7 shadow-soft border border-[#2D2A32]/5 text-center flex flex-col items-center gap-5">
+        <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#E5D9F2] text-[#2D2A32] text-xs font-bold uppercase tracking-wider">
+          ✨ Invitación Secreta
+        </div>
+
+        <div>
+          <h2 class="text-2xl sm:text-3xl font-extrabold text-[#2D2A32]">
+            ¡Hola, <span id="remoteGiverName" class="underline decoration-[#FADADD] decoration-4 underline-offset-4"></span>!
+          </h2>
+          <p class="text-sm text-[#2D2A32]/70 mt-1.5">
+            Tocá el botón para girar la ruleta y descubrir quién te tocó.
+          </p>
+        </div>
+
+        <!-- Ruleta remota -->
+        <div class="wheel-wrapper my-2">
+          <div class="wheel-pointer">
+            <svg width="34" height="38" viewBox="0 0 34 38" fill="none">
+              <path d="M17 36L3 8C1.5 5 3.6 1.5 7 1.5H27C30.4 1.5 32.5 5 31 8L17 36Z" fill="#2D2A32" stroke="#FDFBF7" stroke-width="2.5"/>
+            </svg>
+          </div>
+          <canvas id="remoteWheelCanvas"></canvas>
+          <button id="remoteCenterSpinBtn" type="button" class="wheel-center-btn">
+            GIRAR
+          </button>
+        </div>
+
+        <button id="remoteSpinBtn" type="button"
+          class="w-full sm:w-auto px-8 py-4 rounded-2xl bg-[#2D2A32] text-[#FDFBF7] font-bold text-base shadow-md hover:opacity-95 active:scale-[0.98] transition">
+          🎡 ¡Girar la ruleta!
+        </button>
+
+        <!-- Resultado revelado en vista remota -->
+        <div id="remoteResultBox" class="hidden w-full bg-[#D4F0E7]/60 border-2 border-[#D4F0E7] rounded-3xl p-5 animate-pop">
+          <p class="text-xs font-bold uppercase tracking-wider text-[#2D2A32]/65">Tu amigo invisible es</p>
+          <p id="remoteReceiverName" class="text-3xl sm:text-4xl font-extrabold text-[#2D2A32] mt-1"></p>
+          <p class="text-xs text-[#2D2A32]/70 mt-3">
+            🤫 ¡Shhh! Guardalo en secreto y no se lo cuentes a nadie.
+          </p>
+        </div>
+      </section>
+
+      <div class="text-center">
+        <button id="exitRemoteBtn" type="button" class="text-xs font-semibold text-[#2D2A32]/55 hover:text-[#2D2A32] underline underline-offset-4">
+          Ir al organizador del sorteo
+        </button>
+      </div>
+    </main>
+
+    <!-- ========================================================= -->
+    <!-- VISTA PRINCIPAL: ORGANIZADOR (PRESENCIAL + WHATSAPP)      -->
+    <!-- ========================================================= -->
+    <div id="mainAppView" class="flex flex-col gap-5">
+
+      <!-- Pestañas de Modo -->
+      <nav class="grid grid-cols-2 gap-2 p-1.5 bg-white rounded-2xl shadow-card border border-[#2D2A32]/5">
+        <button id="tabPresencial" type="button"
+          class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all bg-[#2D2A32] text-[#FDFBF7] shadow-sm">
+          🎡 Ruleta Presencial
+        </button>
+        <button id="tabDistancia" type="button"
+          class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all text-[#2D2A32]/70 hover:bg-[#FDFBF7]">
+          📲 A distancia (WhatsApp)
+        </button>
+      </nav>
+
+      <!-- Panel plegable: Editar Lista -->
+      <section class="bg-white rounded-3xl shadow-card border border-[#2D2A32]/5 overflow-hidden">
+        <button id="toggleEditBtn" type="button"
+          class="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-[#FDFBF7] transition">
+          <div class="flex items-center gap-2.5">
+            <span class="text-base">✏️</span>
+            <span class="font-bold text-sm text-[#2D2A32]">Editar lista de participantes</span>
+            <span id="participantCountBadge" class="px-2.5 py-0.5 rounded-full bg-[#FFE5D4] text-[#2D2A32] text-xs font-bold">13</span>
+          </div>
+          <span id="editChevron" class="text-xs font-bold text-[#2D2A32]/60 transition-transform duration-200">▼</span>
+        </button>
+
+        <div id="editPanel" class="hidden px-5 pb-5 pt-2 border-t border-[#2D2A32]/5">
+          <!-- Aviso si el sorteo ya empezó -->
+          <div id="editLockedNotice" class="hidden mb-3 p-3 rounded-2xl bg-[#FFF3C4] text-xs font-medium text-[#2D2A32] flex items-center justify-between gap-2">
+            <span>🔒 El sorteo ya comenzó. Para modificar nombres, reiniciá el sorteo.</span>
+          </div>
+
+          <!-- Formulario para agregar -->
+          <form id="addParticipantForm" class="flex gap-2 mb-4">
+            <input id="newParticipantInput" type="text" placeholder="Agregar nuevo nombre..." maxlength="32"
+              class="flex-1 px-4 py-2.5 rounded-2xl bg-[#FDFBF7] border border-[#2D2A32]/15 text-sm font-medium focus:outline-none focus:border-[#2D2A32]" />
+            <button type="submit" id="addParticipantBtn"
+              class="px-4 py-2.5 rounded-2xl bg-[#D4F0E7] hover:bg-[#bce8da] text-[#2D2A32] font-bold text-sm transition">
+              + Agregar
+            </button>
+          </form>
+
+          <!-- Chips de participantes -->
+          <div id="editParticipantsList" class="flex flex-wrap gap-2"></div>
+        </div>
+      </section>
+
+      <!-- ======================================================= -->
+      <!-- MODO 1: RULETA PRESENCIAL                               -->
+      <!-- ======================================================= -->
+      <section id="presencialSection" class="flex flex-col gap-5">
+
+        <!-- PASO 1: Selector de jugador -->
+        <div id="stepSelectPlayer" class="bg-white rounded-3xl p-5 sm:p-6 shadow-soft border border-[#2D2A32]/5 flex flex-col gap-4 animate-pop">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-lg sm:text-xl font-extrabold text-[#2D2A32]">
+                ¿Quién va a girar ahora?
+              </h2>
+              <p class="text-xs sm:text-sm text-[#2D2A32]/65">
+                Tocá tu nombre para pasar a la ruleta.
+              </p>
+            </div>
+            <span id="remainingCounter" class="px-3.5 py-1.5 rounded-full bg-[#E5D9F2] text-[#2D2A32] text-xs font-bold">
+              Quedan 13 de 13
+            </span>
+          </div>
+
+          <!-- Grilla de botones de jugadores pendientes -->
+          <div id="pendingPlayersGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 mt-1"></div>
+        </div>
+
+        <!-- PASO 2 y 3: Ruleta interactiva -->
+        <div id="stepWheel" class="hidden bg-white rounded-3xl p-5 sm:p-7 shadow-soft border border-[#2D2A32]/5 flex-col items-center gap-5 animate-pop">
+          <div class="w-full flex items-center justify-between gap-2">
+            <button id="backToSelectBtn" type="button"
+              class="px-3 py-1.5 rounded-xl bg-[#FDFBF7] border border-[#2D2A32]/10 text-xs font-bold text-[#2D2A32]/75 hover:text-[#2D2A32] transition">
+              ← Cambiar
+            </button>
+            <div class="text-center flex-1">
+              <span class="text-xs font-semibold text-[#2D2A32]/60 uppercase tracking-wider">Turno de</span>
+              <h2 id="currentPlayerName" class="text-xl sm:text-2xl font-extrabold text-[#2D2A32] leading-tight"></h2>
+            </div>
+            <span id="wheelPoolCount" class="px-3 py-1.5 rounded-xl bg-[#D4F0E7] text-[#2D2A32] text-xs font-bold">
+              13 en ruleta
+            </span>
+          </div>
+
+          <!-- Canvas de la Ruleta -->
+          <div class="wheel-wrapper my-1">
+            <div class="wheel-pointer">
+              <svg width="34" height="38" viewBox="0 0 34 38" fill="none">
+                <path d="M17 36L3 8C1.5 5 3.6 1.5 7 1.5H27C30.4 1.5 32.5 5 31 8L17 36Z" fill="#2D2A32" stroke="#FDFBF7" stroke-width="2.5"/>
+              </svg>
+            </div>
+            <canvas id="wheelCanvas"></canvas>
+            <button id="centerSpinBtn" type="button" class="wheel-center-btn">
+              GIRAR
+            </button>
+          </div>
+
+          <button id="spinBtn" type="button"
+            class="w-full sm:w-auto px-8 py-4 rounded-2xl bg-[#2D2A32] text-[#FDFBF7] font-bold text-base shadow-md hover:opacity-95 active:scale-[0.98] transition disabled:opacity-50">
+            🎡 ¡Girar la ruleta!
+          </button>
+
+          <p class="text-xs text-center text-[#2D2A32]/55 max-w-sm">
+            Solo aparecen en la ruleta las personas que todavía no fueron elegidas.
+          </p>
+        </div>
+
+        <!-- PANTALLA FINAL: Sorteo completo -->
+        <div id="stepComplete" class="hidden bg-white rounded-3xl p-7 sm:p-10 shadow-soft border border-[#2D2A32]/5 flex-col items-center text-center gap-4 animate-pop">
+          <div class="w-16 h-16 rounded-3xl bg-[#D4F0E7] flex items-center justify-center text-4xl shadow-sm">
+            🎉
+          </div>
+          <h2 class="text-2xl sm:text-3xl font-extrabold text-[#2D2A32]">
+            ¡Sorteo completo!
+          </h2>
+          <p class="text-sm sm:text-base text-[#2D2A32]/70 max-w-md">
+            Todos ya tienen su amigo invisible asignado en secreto y sin repetidos. ¡A preparar los regalos!
+          </p>
+          <button id="completeResetBtn" type="button"
+            class="mt-2 px-6 py-3.5 rounded-2xl bg-[#FADADD] hover:bg-[#f7c8cd] text-[#2D2A32] font-bold text-sm transition">
+            🔄 Hacer un nuevo sorteo
+          </button>
+        </div>
+
+      </section>
+
+      <!-- ======================================================= -->
+      <!-- MODO 2: A DISTANCIA (WHATSAPP)                          -->
+      <!-- ======================================================= -->
+      <section id="distanciaSection" class="hidden flex-col gap-4 animate-pop">
+        <div class="bg-white rounded-3xl p-5 sm:p-6 shadow-soft border border-[#2D2A32]/5 flex flex-col gap-4">
+          <div>
+            <h2 class="text-lg sm:text-xl font-extrabold text-[#2D2A32]">
+              Enviar links secretos por WhatsApp
+            </h2>
+            <p class="text-xs sm:text-sm text-[#2D2A32]/65 mt-1">
+              Cada botón abre un mensaje listo con un link único. Vos no vas a ver a quién le tocó quién: cada persona gira su propia ruleta al abrirlo.
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-2xl bg-[#E5D9F2]/45 text-xs text-[#2D2A32]/85 leading-relaxed">
+            💡 <strong>Tip:</strong> Para que el link funcione desde otros celulares, asegurate de tener esta página subida a internet (por ejemplo en GitHub Pages, Netlify o Vercel).
+          </div>
+
+          <div id="whatsappList" class="flex flex-col gap-2.5"></div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODAL DE RESULTADO (PASO 4)                               -->
+  <!-- ========================================================= -->
+  <div id="resultModal" class="hidden fixed inset-0 z-50 bg-[#2D2A32]/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#FDFBF7] w-full max-w-md rounded-3xl p-6 sm:p-8 shadow-2xl border border-white text-center flex flex-col items-center gap-4 animate-pop">
+      <div class="w-14 h-14 rounded-2xl bg-[#FADADD] flex items-center justify-center text-3xl">
+        🎊
+      </div>
+      <p class="text-sm sm:text-base font-semibold text-[#2D2A32]/75">
+        ¡<span id="modalPlayerName" class="font-extrabold text-[#2D2A32]"></span>, tu amigo invisible es:
+      </p>
+      <div class="w-full py-5 px-4 rounded-2xl bg-[#D4F0E7] border-2 border-[#2D2A32]/10">
+        <span id="modalTargetName" class="text-3xl sm:text-4xl font-extrabold text-[#2D2A32] break-words"></span>
+      </div>
+      <div class="w-full p-3.5 rounded-2xl bg-[#FFF3C4]/80 text-xs sm:text-sm font-medium text-[#2D2A32] flex items-center justify-center gap-2">
+        <span>🤫</span>
+        <span>Anotalo y tocá el botón antes de pasar el celu.</span>
+      </div>
+      <button id="confirmHideBtn" type="button"
+        class="w-full py-4 px-5 rounded-2xl bg-[#2D2A32] text-[#FDFBF7] font-bold text-sm sm:text-base shadow-md hover:opacity-95 active:scale-[0.98] transition">
+        Listo, ocultar y pasar al siguiente
+      </button>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODAL DE CONFIRMACIÓN (REINICIAR SORTEO)                  -->
+  <!-- ========================================================= -->
+  <div id="confirmResetModal" class="hidden fixed inset-0 z-50 bg-[#2D2A32]/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#FDFBF7] w-full max-w-sm rounded-3xl p-6 shadow-2xl border border-white text-center flex flex-col items-center gap-4 animate-pop">
+      <div class="w-12 h-12 rounded-2xl bg-[#FFE5D4] flex items-center justify-center text-2xl">
+        🔄
+      </div>
+      <div>
+        <h3 class="text-lg font-extrabold text-[#2D2A32]">¿Reiniciar el sorteo?</h3>
+        <p class="text-xs sm:text-sm text-[#2D2A32]/70 mt-1">
+          Se va a generar un nuevo emparejamiento secreto al azar y se borrará el progreso actual.
+        </p>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 w-full mt-1">
+        <button id="cancelResetBtn" type="button"
+          class="py-3 px-4 rounded-2xl bg-white border border-[#2D2A32]/15 font-bold text-sm text-[#2D2A32] hover:bg-[#FDFBF7] transition">
+          Cancelar
+        </button>
+        <button id="confirmResetBtn" type="button"
+          class="py-3 px-4 rounded-2xl bg-[#2D2A32] text-[#FDFBF7] font-bold text-sm hover:opacity-95 transition">
+          Sí, reiniciar
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- LÓGICA DE LA APLICACIÓN                                   -->
+  <!-- ========================================================= -->
+  <script>
+    (function () {
+      'use strict';
+
+      // =======================================================
+      // 1. CONSTANTES Y ESTADO INICIAL
+      // =======================================================
+      const STORAGE_KEY = 'ruleta_amigo_invisible_v1';
+
+      const DEFAULT_PARTICIPANTS = [
+        'Sofi',
+        'Maxi',
+        'Mirkoo',
+        'Victoria',
+        'Arch',
+        'Amanda',
+        'Tizi',
+        'Francovich',
+        'Coco',
+        'Lau',
+        'Julieta Cedamanos',
+        'Martuu',
+        'Fabrii'
+      ];
+
+      // Pal
