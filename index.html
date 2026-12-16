@@ -1,4 +1,3 @@
-```html
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -464,5 +463,834 @@
         'Martuu',
         'Fabrii'
       ];
+            // Paleta pastel para los gajos de la ruleta
+      const PASTEL_PALETTE = [
+        '#FADADD', // Rosa pastel
+        '#D4F0E7', // Verde menta
+        '#E5D9F2', // Lila
+        '#FFE5D4', // Durazno
+        '#FFF3C4', // Amarillo crema
+        '#D6EAF8', // Celeste pastel
+        '#F9D5E5', // Rosa suave
+        '#DCEFD8', // Menta claro
+        '#EDE2F7', // Lavanda
+        '#FCE2CE'  // Damasco
+      ];
 
-      // Pal
+      let state = {
+        participants: [...DEFAULT_PARTICIPANTS],
+        assignments: {},       // { [giver]: receiver }
+        completedPlayers: [],  // jugadores que ya giraron
+        remainingTargets: [],  // nombres que todavía quedan en la ruleta
+        muted: false
+      };
+
+      let currentPlayer = null;
+      let isSpinning = false;
+      let currentRotation = 0; // radianes
+      let remoteRotation = 0;  // radianes para vista remota
+      let remoteData = null;   // { g: giver, r: receiver, list: [...] }
+
+      // =======================================================
+      // 2. UTILIDADES: DERANGEMENT, BASE64, CLIPBOARD, AUDIO
+      // =======================================================
+
+      /**
+       * Genera una permutación aleatoria sin puntos fijos (derangement).
+       * Garantiza que absolutamente nadie se toque a sí mismo y todos
+       * sean asignados exactamente una vez.
+       */
+      function generateDerangement(names) {
+        if (names.length < 2) return {};
+        const n = names.length;
+        let receivers = [...names];
+        let valid = false;
+
+        // Algoritmo Fisher-Yates repetido hasta cumplir derangement
+        // (probabilidad de éxito ~36.8% por intento, converge en ~2-3 intentos)
+        let attempts = 0;
+        while (!valid && attempts < 200) {
+          attempts++;
+          for (let i = n - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [receivers[i], receivers[j]] = [receivers[j], receivers[i]];
+          }
+          valid = true;
+          for (let i = 0; i < n; i++) {
+            if (receivers[i] === names[i]) {
+              valid = false;
+              break;
+            }
+          }
+        }
+
+        // Respaldo determinista (rotación cíclica aleatoria) si fallara
+        if (!valid) {
+          const shuffled = [...names].sort(() => Math.random() - 0.5);
+          const map = {};
+          for (let i = 0; i < n; i++) {
+            map[shuffled[i]] = shuffled[(i + 1) % n];
+          }
+          return map;
+        }
+
+        const assignments = {};
+        for (let i = 0; i < n; i++) {
+          assignments[names[i]] = receivers[i];
+        }
+        return assignments;
+      }
+
+      // Codificación Base64 compatible con UTF-8 (acentos, ñ, etc.)
+      function encodeSecret(obj) {
+        const json = JSON.stringify(obj);
+        return btoa(unescape(encodeURIComponent(json)));
+      }
+
+      function decodeSecret(str) {
+        try {
+          const json = decodeURIComponent(escape(atob(str)));
+          return JSON.parse(json);
+        } catch (e) {
+          return null;
+        }
+      }
+
+      // Copiar al portapapeles compatible con iframes
+      function copyToClipboard(text) {
+        try {
+          const textarea = document.createElement('textarea');
+          textarea.value = text;
+          textarea.style.position = 'fixed';
+          textarea.style.opacity = '0';
+          document.body.appendChild(textarea);
+          textarea.select();
+          document.execCommand('copy');
+          document.body.removeChild(textarea);
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      // Toast flotante
+      let toastTimeout = null;
+      function showToast(msg) {
+        const toast = document.getElementById('toast');
+        toast.textContent = msg;
+        toast.classList.remove('opacity-0');
+        toast.classList.add('opacity-100');
+        clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(() => {
+          toast.classList.remove('opacity-100');
+          toast.classList.add('opacity-0');
+        }, 2600);
+      }
+
+      // Web Audio API para efecto de sonido suave de tic-tac
+      let audioCtx = null;
+      function playTickSound() {
+        if (state.muted) return;
+        try {
+          if (!audioCtx) {
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            audioCtx = new AudioContext();
+          }
+          if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+          }
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(520, audioCtx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(180, audioCtx.currentTime + 0.045);
+
+          gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.045);
+
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start();
+          osc.stop(audioCtx.currentTime + 0.05);
+        } catch (e) {
+          // Ignorar si el navegador bloquea audio
+        }
+      }
+
+      function playWinSound() {
+        if (state.muted) return;
+        try {
+          if (!audioCtx) {
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            audioCtx = new AudioContext();
+          }
+          if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+          }
+          const notes = [523.25, 659.25, 783.99, 1046.5];
+          notes.forEach((freq, idx) => {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            const start = audioCtx.currentTime + idx * 0.08;
+            osc.frequency.setValueAtTime(freq, start);
+            gain.gain.setValueAtTime(0.11, start);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start(start);
+            osc.stop(start + 0.36);
+          });
+        } catch (e) {}
+      }
+
+      // =======================================================
+      // 3. PERSISTENCIA EN LOCALSTORAGE
+      // =======================================================
+      function saveState() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        } catch (e) {}
+      }
+
+      function loadState() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.participants) && parsed.participants.length >= 2) {
+              state = parsed;
+              return;
+            }
+          }
+        } catch (e) {}
+        initNewDraw(DEFAULT_PARTICIPANTS);
+      }
+
+      function initNewDraw(participantsList) {
+        const cleanList = [...participantsList];
+        state.participants = cleanList;
+        state.assignments = generateDerangement(cleanList);
+        state.completedPlayers = [];
+        state.remainingTargets = [...cleanList];
+        currentPlayer = null;
+        currentRotation = 0;
+        saveState();
+      }
+
+      // =======================================================
+      // 4. DIBUJO Y ANIMACIÓN DE LA RULETA (HTML5 CANVAS)
+      // =======================================================
+      function drawWheel(canvas, names, rotation) {
+        if (!canvas || !names || names.length === 0) return;
+
+        const rect = canvas.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const size = Math.max(rect.width, 280);
+
+        if (canvas.width !== Math.round(size * dpr) || canvas.height !== Math.round(size * dpr)) {
+          canvas.width = Math.round(size * dpr);
+          canvas.height = Math.round(size * dpr);
+        }
+
+        const ctx = canvas.getContext('2d');
+        ctx.save();
+        ctx.scale(dpr, dpr);
+
+        const cx = size / 2;
+        const cy = size / 2;
+        const radius = size / 2 - 6;
+        const n = names.length;
+        const sliceAngle = (2 * Math.PI) / n;
+
+        ctx.clearRect(0, 0, size, size);
+
+        // Dibujar cada gajo
+        for (let i = 0; i < n; i++) {
+          const startAngle = rotation + i * sliceAngle;
+          const endAngle = startAngle + sliceAngle;
+
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.arc(cx, cy, radius, startAngle, endAngle);
+          ctx.closePath();
+
+          ctx.fillStyle = PASTEL_PALETTE[i % PASTEL_PALETTE.length];
+          ctx.fill();
+
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#FDFBF7';
+          ctx.stroke();
+
+          // Texto del nombre
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(startAngle + sliceAngle / 2);
+
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#2D2A32';
+
+          // Ajustar tamaño de fuente según cantidad de nombres
+          const fontSize = n > 10 ? 12.5 : n > 6 ? 14 : 16;
+          ctx.font = `700 ${fontSize}px Inter, sans-serif`;
+
+          let label = names[i];
+          if (label.length > 14) {
+            label = label.slice(0, 13) + '…';
+          }
+          ctx.fillText(label, radius - 16, 0);
+          ctx.restore();
+        }
+
+        // Borde exterior prolijo
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, 2 * Math.PI);
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#2D2A32';
+        ctx.stroke();
+
+        ctx.restore();
+      }
+
+      /**
+       * Anima el giro de la ruleta para caer EXACTAMENTE en el gajo del targetName.
+       */
+      function spinWheelToTarget({ canvas, names, targetName, startRot, onUpdateRot, onComplete }) {
+        const targetIndex = names.indexOf(targetName);
+        if (targetIndex === -1) {
+          onComplete();
+          return;
+        }
+
+        const n = names.length;
+        const sliceAngle = (2 * Math.PI) / n;
+
+        // El puntero está arriba en -Math.PI / 2 (equivalente a 3*Math.PI/2)
+        // El centro del gajo targetIndex está en: rot + (targetIndex + 0.5) * sliceAngle
+        // Queremos que rot + (targetIndex + 0.5) * sliceAngle ≡ -Math.PI / 2 (mod 2π)
+        const jitter = (Math.random() - 0.5) * sliceAngle * 0.55;
+        const desiredMod = ((-Math.PI / 2 - (targetIndex + 0.5) * sliceAngle + jitter) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+
+        const currentMod = ((startRot % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+        let delta = desiredMod - currentMod;
+        if (delta <= 0) delta += 2 * Math.PI;
+
+        // Entre 5 y 7 vueltas completas para buen suspenso
+        const extraSpins = (5 + Math.floor(Math.random() * 3)) * 2 * Math.PI;
+        const totalDelta = extraSpins + delta;
+        const finalRot = startRot + totalDelta;
+
+        const duration = 4200; // ms
+        const startTime = performance.now();
+        let lastSliceIndex = -1;
+
+        function animate(now) {
+          const elapsed = now - startTime;
+          const progress = Math.min(elapsed / duration, 1);
+
+          // Desaceleración suave (easeOutQuart)
+          const eased = 1 - Math.pow(1 - progress, 4);
+          const current = startRot + totalDelta * eased;
+
+          onUpdateRot(current);
+          drawWheel(canvas, names, current);
+
+          // Detectar cambio de gajo bajo el puntero para el sonido tic-tac
+          const pointerAngle = ((-Math.PI / 2 - current) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+          const sliceUnderPointer = Math.floor(pointerAngle / sliceAngle);
+          if (sliceUnderPointer !== lastSliceIndex) {
+            lastSliceIndex = sliceUnderPointer;
+            playTickSound();
+          }
+
+          if (progress < 1) {
+            requestAnimationFrame(animate);
+          } else {
+            playWinSound();
+            launchConfetti();
+            onComplete();
+          }
+        }
+
+        requestAnimationFrame(animate);
+      }
+
+      // =======================================================
+      // 5. CONFETI ANIMADO
+      // =======================================================
+      function launchConfetti() {
+        const canvas = document.getElementById('confettiCanvas');
+        canvas.classList.remove('hidden');
+        const ctx = canvas.getContext('2d');
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+
+        const colors = ['#FADADD', '#D4F0E7', '#E5D9F2', '#FFE5D4', '#FFF3C4', '#2D2A32', '#F497A9', '#7CC6B0'];
+        const pieces = Array.from({ length: 95 }, () => ({
+          x: Math.random() * canvas.width,
+          y: -20 - Math.random() * 140,
+          w: 7 + Math.random() * 7,
+          h: 5 + Math.random() * 5,
+          color: colors[Math.floor(Math.random() * colors.length)],
+          vx: (Math.random() - 0.5) * 4,
+          vy: 3 + Math.random() * 4,
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.2
+        }));
+
+        const start = performance.now();
+        function step(now) {
+          const elapsed = now - start;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          pieces.forEach(p => {
+            p.x += p.vx;
+            p.y += p.vy;
+            p.vy += 0.06;
+            p.rot += p.vRot;
+
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.rotate(p.rot);
+            ctx.fillStyle = p.color;
+            ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+            ctx.restore();
+          });
+
+          if (elapsed < 2600) {
+            requestAnimationFrame(step);
+          } else {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            canvas.classList.add('hidden');
+          }
+        }
+        requestAnimationFrame(step);
+      }
+
+      // =======================================================
+      // 6. RENDERIZADO DE INTERFAZ
+      // =======================================================
+      function renderAll() {
+        renderMuteButton();
+        renderEditPanel();
+        renderPresencial();
+        renderWhatsappList();
+      }
+
+      function renderMuteButton() {
+        document.getElementById('muteIcon').textContent = state.muted ? '🔇' : '🔊';
+      }
+
+      function renderEditPanel() {
+        const hasStarted = state.completedPlayers.length > 0;
+        const countBadge = document.getElementById('participantCountBadge');
+        const lockedNotice = document.getElementById('editLockedNotice');
+        const input = document.getElementById('newParticipantInput');
+        const addBtn = document.getElementById('addParticipantBtn');
+        const listEl = document.getElementById('editParticipantsList');
+
+        countBadge.textContent = state.participants.length;
+        lockedNotice.classList.toggle('hidden', !hasStarted);
+        input.disabled = hasStarted;
+        addBtn.disabled = hasStarted;
+        addBtn.classList.toggle('opacity-50', hasStarted);
+
+        listEl.innerHTML = '';
+        state.participants.forEach((name, idx) => {
+          const chip = document.createElement('div');
+          chip.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-[#2D2A32] border border-[#2D2A32]/10';
+          chip.style.backgroundColor = PASTEL_PALETTE[idx % PASTEL_PALETTE.length];
+
+          const span = document.createElement('span');
+          span.textContent = name;
+          chip.appendChild(span);
+
+          if (!hasStarted && state.participants.length > 2) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.textContent = '×';
+            delBtn.className = 'ml-1 w-4 h-4 rounded-full bg-white/70 hover:bg-white flex items-center justify-center font-bold leading-none';
+            delBtn.title = `Quitar a ${name}`;
+            delBtn.addEventListener('click', () => {
+              const updated = state.participants.filter(p => p !== name);
+              initNewDraw(updated);
+              renderAll();
+              showToast(`${name} fue quitado de la lista`);
+            });
+            chip.appendChild(delBtn);
+          }
+
+          listEl.appendChild(chip);
+        });
+      }
+
+      function renderPresencial() {
+        const stepSelect = document.getElementById('stepSelectPlayer');
+        const stepWheel = document.getElementById('stepWheel');
+        const stepComplete = document.getElementById('stepComplete');
+
+        const pendingPlayers = state.participants.filter(p => !state.completedPlayers.includes(p));
+
+        // Si ya terminaron todos
+        if (pendingPlayers.length === 0) {
+          stepSelect.classList.add('hidden');
+          stepWheel.classList.add('hidden');
+          stepComplete.classList.remove('hidden');
+          stepComplete.classList.add('flex');
+          return;
+        }
+
+        stepComplete.classList.add('hidden');
+        stepComplete.classList.remove('flex');
+
+        // Si hay un jugador seleccionado, mostrar la ruleta
+        if (currentPlayer && pendingPlayers.includes(currentPlayer)) {
+          stepSelect.classList.add('hidden');
+          stepWheel.classList.remove('hidden');
+          stepWheel.classList.add('flex');
+
+          document.getElementById('currentPlayerName').textContent = currentPlayer;
+          document.getElementById('wheelPoolCount').textContent = `${state.remainingTargets.length} en ruleta`;
+
+          const canvas = document.getElementById('wheelCanvas');
+          requestAnimationFrame(() => {
+            drawWheel(canvas, state.remainingTargets, currentRotation);
+          });
+        } else {
+          // Paso 1: Selector de jugador
+          currentPlayer = null;
+          stepWheel.classList.add('hidden');
+          stepWheel.classList.remove('flex');
+          stepSelect.classList.remove('hidden');
+
+          document.getElementById('remainingCounter').textContent =
+            `Quedan ${pendingPlayers.length} de ${state.participants.length}`;
+
+          const grid = document.getElementById('pendingPlayersGrid');
+          grid.innerHTML = '';
+
+          pendingPlayers.forEach((name, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'p-3.5 rounded-2xl border border-[#2D2A32]/10 font-bold text-sm text-[#2D2A32] shadow-sm hover:scale-[1.02] active:scale-[0.98] transition text-center truncate';
+            btn.style.backgroundColor = PASTEL_PALETTE[idx % PASTEL_PALETTE.length];
+            btn.textContent = name;
+            btn.addEventListener('click', () => {
+              currentPlayer = name;
+              renderPresencial();
+            });
+            grid.appendChild(btn);
+          });
+        }
+      }
+
+      function renderWhatsappList() {
+        const container = document.getElementById('whatsappList');
+        container.innerHTML = '';
+
+        const baseUrl = window.location.href.split('#')[0];
+
+        state.participants.forEach((giver, idx) => {
+          const receiver = state.assignments[giver];
+          // Guardamos en el hash el jugador, su amigo invisible y la lista para mostrar en la ruleta
+          const payload = encodeSecret({
+            g: giver,
+            r: receiver,
+            l: state.participants
+          });
+          const secretLink = `${baseUrl}#secreto=${payload}`;
+          const waText = `¡Hola ${giver}! 🎁 Te paso tu link secreto para girar la ruleta del Amigo Invisible y ver quién te tocó (no lo compartas con nadie): ${secretLink}`;
+          const waUrl = `https://wa.me/?text=${encodeURIComponent(waText)}`;
+
+          const row = document.createElement('div');
+          row.className = 'flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-[#FDFBF7] border border-[#2D2A32]/8';
+
+          const left = document.createElement('div');
+          left.className = 'flex items-center gap-2.5';
+
+          const dot = document.createElement('span');
+          dot.className = 'w-3 h-3 rounded-full shrink-0 border border-[#2D2A32]/15';
+          dot.style.backgroundColor = PASTEL_PALETTE[idx % PASTEL_PALETTE.length];
+
+          const nameEl = document.createElement('span');
+          nameEl.className = 'font-bold text-sm text-[#2D2A32]';
+          nameEl.textContent = giver;
+
+          left.appendChild(dot);
+          left.appendChild(nameEl);
+
+          const actions = document.createElement('div');
+          actions.className = 'flex items-center gap-2';
+
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-white border border-[#2D2A32]/15 text-xs font-bold text-[#2D2A32] hover:bg-[#E5D9F2]/40 transition';
+          copyBtn.textContent = '📋 Copiar link';
+          copyBtn.addEventListener('click', () => {
+            if (copyToClipboard(secretLink)) {
+              showToast(`Link secreto de ${giver} copiado`);
+            } else {
+              showToast('No se pudo copiar automáticamente');
+            }
+          });
+
+          const waLink = document.createElement('a');
+          waLink.href = waUrl;
+          waLink.target = '_blank';
+          waLink.rel = 'noopener noreferrer';
+          waLink.className = 'flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-[#D4F0E7] hover:bg-[#bce8da] text-xs font-bold text-[#2D2A32] text-center transition';
+          waLink.textContent = '📲 WhatsApp';
+
+          actions.appendChild(copyBtn);
+          actions.appendChild(waLink);
+
+          row.appendChild(left);
+          row.appendChild(actions);
+          container.appendChild(row);
+        });
+      }
+
+      // =======================================================
+      // 7. MODO REMOTO (CUANDO SE ABRE UN LINK CON #secreto=...)
+      // =======================================================
+      function checkRemoteHash() {
+        const hash = window.location.hash;
+        if (hash && hash.startsWith('#secreto=')) {
+          const encoded = hash.replace('#secreto=', '');
+          const data = decodeSecret(encoded);
+          if (data && data.g && data.r) {
+            remoteData = {
+              g: data.g,
+              r: data.r,
+              // En la ruleta remota mostramos todos los demás nombres como suspenso
+              list: (Array.isArray(data.l) && data.l.length >= 2 ? data.l : DEFAULT_PARTICIPANTS)
+                .filter(name => name !== data.g)
+            };
+            // Asegurarnos que el receptor esté en la lista
+            if (!remoteData.list.includes(remoteData.r)) {
+              remoteData.list.push(remoteData.r);
+            }
+
+            document.getElementById('mainAppView').classList.add('hidden');
+            document.getElementById('resetBtn').classList.add('hidden');
+            const remoteView = document.getElementById('remoteSecretView');
+            remoteView.classList.remove('hidden');
+            remoteView.classList.add('flex');
+
+            document.getElementById('remoteGiverName').textContent = remoteData.g;
+            document.getElementById('remoteResultBox').classList.add('hidden');
+            document.getElementById('remoteSpinBtn').disabled = false;
+            document.getElementById('remoteCenterSpinBtn').disabled = false;
+
+            const canvas = document.getElementById('remoteWheelCanvas');
+            requestAnimationFrame(() => {
+              drawWheel(canvas, remoteData.list, remoteRotation);
+            });
+            return true;
+          }
+        }
+        return false;
+      }
+
+      // =======================================================
+      // 8. EVENTOS E INTERACCIONES
+      // =======================================================
+      function setupEvents() {
+        // Pestañas
+        const tabPresencial = document.getElementById('tabPresencial');
+        const tabDistancia = document.getElementById('tabDistancia');
+        const presencialSection = document.getElementById('presencialSection');
+        const distanciaSection = document.getElementById('distanciaSection');
+
+        tabPresencial.addEventListener('click', () => {
+          tabPresencial.className = 'py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all bg-[#2D2A32] text-[#FDFBF7] shadow-sm';
+          tabDistancia.className = 'py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all text-[#2D2A32]/70 hover:bg-[#FDFBF7]';
+          presencialSection.classList.remove('hidden');
+          distanciaSection.classList.add('hidden');
+          renderPresencial();
+        });
+
+        tabDistancia.addEventListener('click', () => {
+          tabDistancia.className = 'py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all bg-[#2D2A32] text-[#FDFBF7] shadow-sm';
+          tabPresencial.className = 'py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all text-[#2D2A32]/70 hover:bg-[#FDFBF7]';
+          distanciaSection.classList.remove('hidden');
+          distanciaSection.classList.add('flex');
+          presencialSection.classList.add('hidden');
+          renderWhatsappList();
+        });
+
+        // Silenciar / activar sonido
+        document.getElementById('muteBtn').addEventListener('click', () => {
+          state.muted = !state.muted;
+          saveState();
+          renderMuteButton();
+          showToast(state.muted ? 'Sonido silenciado' : 'Sonido activado');
+        });
+
+        // Plegar / desplegar panel de edición
+        document.getElementById('toggleEditBtn').addEventListener('click', () => {
+          const panel = document.getElementById('editPanel');
+          const chevron = document.getElementById('editChevron');
+          panel.classList.toggle('hidden');
+          chevron.classList.toggle('rotate-180');
+        });
+
+        // Agregar participante
+        document.getElementById('addParticipantForm').addEventListener('submit', (e) => {
+          e.preventDefault();
+          if (state.completedPlayers.length > 0) return;
+
+          const input = document.getElementById('newParticipantInput');
+          const name = input.value.trim();
+          if (!name) return;
+
+          const exists = state.participants.some(p => p.toLowerCase() === name.toLowerCase());
+          if (exists) {
+            showToast('Ese nombre ya está en la lista');
+            return;
+          }
+
+          initNewDraw([...state.participants, name]);
+          input.value = '';
+          renderAll();
+          showToast(`${name} agregado a la lista`);
+        });
+
+        // Volver al selector de jugador
+        document.getElementById('backToSelectBtn').addEventListener('click', () => {
+          if (isSpinning) return;
+          currentPlayer = null;
+          renderPresencial();
+        });
+
+        // Girar ruleta presencial
+        function handlePresencialSpin() {
+          if (isSpinning || !currentPlayer) return;
+          const targetName = state.assignments[currentPlayer];
+          if (!targetName) return;
+
+          isSpinning = true;
+          document.getElementById('spinBtn').disabled = true;
+          document.getElementById('centerSpinBtn').disabled = true;
+          document.getElementById('backToSelectBtn').disabled = true;
+
+          const canvas = document.getElementById('wheelCanvas');
+          spinWheelToTarget({
+            canvas,
+            names: state.remainingTargets,
+            targetName,
+            startRot: currentRotation,
+            onUpdateRot: (r) => { currentRotation = r; },
+            onComplete: () => {
+              isSpinning = false;
+              document.getElementById('modalPlayerName').textContent = currentPlayer;
+              document.getElementById('modalTargetName').textContent = targetName;
+              document.getElementById('resultModal').classList.remove('hidden');
+            }
+          });
+        }
+
+        document.getElementById('spinBtn').addEventListener('click', handlePresencialSpin);
+        document.getElementById('centerSpinBtn').addEventListener('click', handlePresencialSpin);
+
+        // Confirmar y ocultar resultado (Paso 5)
+        document.getElementById('confirmHideBtn').addEventListener('click', () => {
+          if (!currentPlayer) return;
+          const chosen = state.assignments[currentPlayer];
+
+          // Marcar jugador como completado y eliminar el elegido de la ruleta
+          if (!state.completedPlayers.includes(currentPlayer)) {
+            state.completedPlayers.push(currentPlayer);
+          }
+          state.remainingTargets = state.remainingTargets.filter(name => name !== chosen);
+          currentPlayer = null;
+          saveState();
+
+          document.getElementById('resultModal').classList.add('hidden');
+          document.getElementById('spinBtn').disabled = false;
+          document.getElementById('centerSpinBtn').disabled = false;
+          document.getElementById('backToSelectBtn').disabled = false;
+
+          renderAll();
+        });
+
+        // Modal de reinicio
+        const openResetModal = () => {
+          if (isSpinning) return;
+          document.getElementById('confirmResetModal').classList.remove('hidden');
+        };
+        document.getElementById('resetBtn').addEventListener('click', openResetModal);
+        document.getElementById('completeResetBtn').addEventListener('click', openResetModal);
+
+        document.getElementById('cancelResetBtn').addEventListener('click', () => {
+          document.getElementById('confirmResetModal').classList.add('hidden');
+        });
+
+        document.getElementById('confirmResetBtn').addEventListener('click', () => {
+          initNewDraw(state.participants);
+          document.getElementById('confirmResetModal').classList.add('hidden');
+          renderAll();
+          showToast('¡Nuevo sorteo secreto generado!');
+        });
+
+        // Girar ruleta remota (WhatsApp)
+        function handleRemoteSpin() {
+          if (isSpinning || !remoteData) return;
+          isSpinning = true;
+          document.getElementById('remoteSpinBtn').disabled = true;
+          document.getElementById('remoteCenterSpinBtn').disabled = true;
+
+          const canvas = document.getElementById('remoteWheelCanvas');
+          spinWheelToTarget({
+            canvas,
+            names: remoteData.list,
+            targetName: remoteData.r,
+            startRot: remoteRotation,
+            onUpdateRot: (r) => { remoteRotation = r; },
+            onComplete: () => {
+              isSpinning = false;
+              document.getElementById('remoteReceiverName').textContent = remoteData.r;
+              document.getElementById('remoteResultBox').classList.remove('hidden');
+            }
+          });
+        }
+
+        document.getElementById('remoteSpinBtn').addEventListener('click', handleRemoteSpin);
+        document.getElementById('remoteCenterSpinBtn').addEventListener('click', handleRemoteSpin);
+
+        document.getElementById('exitRemoteBtn').addEventListener('click', () => {
+          history.replaceState(null, '', window.location.pathname + window.location.search);
+          document.getElementById('remoteSecretView').classList.add('hidden');
+          document.getElementById('remoteSecretView').classList.remove('flex');
+          document.getElementById('mainAppView').classList.remove('hidden');
+          document.getElementById('resetBtn').classList.remove('hidden');
+          renderAll();
+        });
+
+        // Redibujar canvas al cambiar tamaño de pantalla
+        window.addEventListener('resize', () => {
+          if (remoteData && !document.getElementById('remoteSecretView').classList.contains('hidden')) {
+            drawWheel(document.getElementById('remoteWheelCanvas'), remoteData.list, remoteRotation);
+          } else if (currentPlayer) {
+            drawWheel(document.getElementById('wheelCanvas'), state.remainingTargets, currentRotation);
+          }
+        });
+      }
+
+      // =======================================================
+      // 9. INICIALIZACIÓN
+      // =======================================================
+      window.addEventListener('DOMContentLoaded', () => {
+        loadState();
+        setupEvents();
+        if (!checkRemoteHash()) {
+          renderAll();
+        } else {
+          renderMuteButton();
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
